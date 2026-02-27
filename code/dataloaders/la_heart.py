@@ -15,7 +15,7 @@ class LAHeart(Dataset):
         self.sample_list = []
         print(train_flod)
         if split=='train':
-            with open(self._base_dir+'/../Flods/'+train_flod, 'r') as f:
+            with open(self._base_dir+'/Flods/'+train_flod, 'r') as f:
                 self.image_list = f.readlines()
         self.image_list = [item.replace('\n','') for item in self.image_list]
 
