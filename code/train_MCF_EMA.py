@@ -75,9 +75,9 @@ def generate_pseudo_labels_teacher(teacher_model, inputs, threshold=0.5):
         teacher_model.train()
         
         max_probs, pseudo_labels = torch.max(output, dim=1)
-        pseudo_labels[max_probs < threshold] = -1
+        confidence_mask = (max_probs >= threshold).float()
         
-        return pseudo_labels, output
+        return pseudo_labels, output, confidence_mask, max_probs
 
 def worker_init_fn(worker_id):
     random.seed(args.seed+worker_id)
@@ -171,7 +171,7 @@ if __name__ == "__main__":
 
             supervised_loss = (loss_seg + loss_seg_dice) + 0.5 * student_mse
 
-            pseudo_labels, teacher_output_plabel = generate_pseudo_labels_teacher(
+            pseudo_labels, teacher_output_plabel, confidence_mask, max_probs = generate_pseudo_labels_teacher(
                 model_teacher, teacher_input[labeled_bs:], threshold=0.7
             )
 
@@ -180,9 +180,24 @@ if __name__ == "__main__":
             consistency_weight = get_current_consistency_weight(iter_num//150)
             
             consistency_dist = consistency_criterion(student_outputs_unlabeled_soft, teacher_output_plabel)
+            
             b, c, w, h, d = consistency_dist.shape
-            consistency_dist = torch.sum(consistency_dist) / (b * c * w * h * d)
+            confidence_mask_expanded = confidence_mask.unsqueeze(1).expand_as(consistency_dist)
+            
+            masked_consistency_dist = consistency_dist * confidence_mask_expanded
+            
+            num_high_confidence = torch.sum(confidence_mask)
+            num_total_pixels = b * w * h * d
+            
+            if num_high_confidence > 0:
+                consistency_dist = torch.sum(masked_consistency_dist) / (num_high_confidence * c)
+            else:
+                consistency_dist = torch.tensor(0.0).cuda()
+            
             consistency_loss = consistency_dist
+            
+            high_conf_ratio = num_high_confidence / (num_total_pixels + 1e-16)
+            avg_confidence = torch.mean(max_probs)
 
             student_loss = supervised_loss + consistency_weight * consistency_loss
 
@@ -204,12 +219,15 @@ if __name__ == "__main__":
             writer.add_scalar('loss/student_mse', student_mse, iter_num)
             writer.add_scalar('loss/consistency_loss', consistency_loss, iter_num)
             writer.add_scalar('loss/consistency_weight', consistency_weight, iter_num)
+            writer.add_scalar('confidence/high_conf_ratio', high_conf_ratio, iter_num)
+            writer.add_scalar('confidence/avg_confidence', avg_confidence, iter_num)
+            writer.add_scalar('confidence/num_high_confidence', num_high_confidence, iter_num)
 
             logging.info(
-                'iteration：%d student_loss: %f loss_seg: %f loss_seg_dice: %f student_mse: %f consistency_loss: %f consistency_weight: %f' %
+                'iteration：%d student_loss: %f loss_seg: %f loss_seg_dice: %f student_mse: %f consistency_loss: %f consistency_weight: %f high_conf_ratio: %f avg_confidence: %f' %
                 (iter_num,
                  student_loss.item(), loss_seg.item(), loss_seg_dice.item(), student_mse.item(),
-                 consistency_loss.item(), consistency_weight))
+                 consistency_loss.item(), consistency_weight, high_conf_ratio.item(), avg_confidence.item()))
 
             if iter_num % 2500 == 0 and iter_num != 0:
                 lr_ = lr_ * 0.1
