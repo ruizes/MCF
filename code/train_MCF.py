@@ -34,6 +34,9 @@ parser.add_argument('--ema_decay', type=float,  default=0.999, help='ema_decay')
 parser.add_argument('--consistency_type', type=str,  default="mse", help='consistency_type')
 parser.add_argument('--consistency', type=float,  default=0.1, help='consistency')
 parser.add_argument('--consistency_rampup', type=float,  default=40.0, help='consistency_rampup')
+parser.add_argument('--perturbation', type=float,  default=0.1, help='input perturbation strength (gaussian noise std)')
+parser.add_argument('--perturb_consistency', type=float,  default=0.1, help='weight for input perturbation consistency loss')
+parser.add_argument('--perturb_consistency_rampup', type=float,  default=40.0, help='rampup epochs for perturbation consistency loss')
 
 args = parser.parse_args()
 
@@ -62,6 +65,39 @@ Good_student = 0 # 0: vnet 1:resnet
 def get_current_consistency_weight(epoch):
     # Consistency ramp-up from https://arxiv.org/abs/1610.02242
     return args.consistency * ramps.sigmoid_rampup(epoch, args.consistency_rampup)
+
+def get_current_perturb_consistency_weight(epoch):
+    # Ramp-up for input perturbation consistency loss
+    return args.perturb_consistency * ramps.sigmoid_rampup(epoch, args.perturb_consistency_rampup)
+
+def add_gaussian_noise(input_tensor, std=0.1):
+    """
+    Add Gaussian noise to input tensor.
+    
+    Args:
+        input_tensor: Input tensor (assumed to be normalized)
+        std: Standard deviation of Gaussian noise
+    
+    Returns:
+        Noisy version of input tensor
+    """
+    noise = torch.randn_like(input_tensor) * std
+    return input_tensor + noise
+
+def add_contrast_jitter(input_tensor, factor_range=(0.8, 1.2)):
+    """
+    Add contrast jitter to input tensor.
+    
+    Args:
+        input_tensor: Input tensor
+        factor_range: Range of contrast factor
+    
+    Returns:
+        Contrast-jittered version of input tensor
+    """
+    factor = torch.FloatTensor(1).uniform_(*factor_range).to(input_tensor.device)
+    mean = torch.mean(input_tensor)
+    return (input_tensor - mean) * factor + mean
 
 def update_ema_variables(model, ema_model, alpha, global_step):
     # Use the true average until the exponential average is more correct
@@ -186,6 +222,13 @@ if __name__ == "__main__":
             v_outputs = model_vnet(v_input)
             r_outputs = model_resnet(r_input)
 
+            perturbation_std = args.perturbation
+            v_input_perturbed = add_gaussian_noise(v_input, std=perturbation_std)
+            r_input_perturbed = add_gaussian_noise(r_input, std=perturbation_std)
+
+            v_outputs_perturbed = model_vnet(v_input_perturbed)
+            r_outputs_perturbed = model_resnet(r_input_perturbed)
+
             ## calculate the supervised loss
             v_loss_seg = F.cross_entropy(v_outputs[:labeled_bs], v_label[:labeled_bs])
             v_outputs_soft = F.softmax(v_outputs, dim=1)
@@ -194,6 +237,21 @@ if __name__ == "__main__":
             r_loss_seg = F.cross_entropy(r_outputs[:labeled_bs], r_label[:labeled_bs])
             r_outputs_soft = F.softmax(r_outputs, dim=1)
             r_loss_seg_dice = losses.dice_loss(r_outputs_soft[:labeled_bs, 1, :, :, :], r_label[:labeled_bs] == 1)
+
+            ## calculate input perturbation consistency loss
+            v_outputs_perturbed_soft = F.softmax(v_outputs_perturbed, dim=1)
+            r_outputs_perturbed_soft = F.softmax(r_outputs_perturbed, dim=1)
+
+            v_perturb_consistency_dist = consistency_criterion(v_outputs_soft, v_outputs_perturbed_soft)
+            b, c, w, h, d = v_perturb_consistency_dist.shape
+            v_perturb_consistency_dist = torch.sum(v_perturb_consistency_dist) / (b * c * w * h * d)
+            v_perturb_consistency_loss = v_perturb_consistency_dist
+
+            r_perturb_consistency_dist = consistency_criterion(r_outputs_soft, r_outputs_perturbed_soft)
+            r_perturb_consistency_dist = torch.sum(r_perturb_consistency_dist) / (b * c * w * h * d)
+            r_perturb_consistency_loss = r_perturb_consistency_dist
+
+            perturb_consistency_weight = get_current_perturb_consistency_weight(iter_num//150)
 
             if v_loss_seg_dice < r_loss_seg_dice:
                 Good_student = 0
@@ -239,8 +297,8 @@ if __name__ == "__main__":
                 r_consistency_dist = torch.sum(r_consistency_dist) / (b * c * w * h * d)
                 r_consistency_loss = r_consistency_dist
 
-                v_loss = v_supervised_loss
-                r_loss = r_supervised_loss + consistency_weight * r_consistency_loss
+                v_loss = v_supervised_loss + perturb_consistency_weight * v_perturb_consistency_loss
+                r_loss = r_supervised_loss + consistency_weight * r_consistency_loss + perturb_consistency_weight * r_perturb_consistency_loss
                 writer.add_scalar('loss/r_consistency_loss', r_consistency_loss, iter_num)
 
             if Good_student == 1:
@@ -249,8 +307,8 @@ if __name__ == "__main__":
                 v_consistency_dist = torch.sum(v_consistency_dist) / (b * c * w * h * d)
                 v_consistency_loss = v_consistency_dist
 
-                v_loss = v_supervised_loss +  consistency_weight * v_consistency_loss
-                r_loss = r_supervised_loss
+                v_loss = v_supervised_loss + consistency_weight * v_consistency_loss + perturb_consistency_weight * v_perturb_consistency_loss
+                r_loss = r_supervised_loss + perturb_consistency_weight * r_perturb_consistency_loss
                 writer.add_scalar('loss/v_consistency_loss', v_consistency_loss, iter_num)
 
             if (torch.any(torch.isnan(v_loss)) or torch.any(torch.isnan(r_loss)) ):
@@ -273,12 +331,21 @@ if __name__ == "__main__":
             writer.add_scalar('loss/r_supervised_loss', r_supervised_loss, iter_num)
             writer.add_scalar('loss/r_mse', r_mse, iter_num)
             writer.add_scalar('train/Good_student', Good_student, iter_num)
+            
+            writer.add_scalar('perturb/v_perturb_consistency_loss', v_perturb_consistency_loss, iter_num)
+            writer.add_scalar('perturb/r_perturb_consistency_loss', r_perturb_consistency_loss, iter_num)
+            writer.add_scalar('perturb/perturb_consistency_weight', perturb_consistency_weight, iter_num)
+            writer.add_scalar('perturb/perturbation_std', perturbation_std, iter_num)
 
             logging.info(
-                'iteration ： %d v_supervised_loss : %f v_loss_seg : %f v_loss_seg_dice : %f v_loss_mse : %f r_supervised_loss : %f r_loss_seg : %f r_loss_seg_dice : %f r_loss_mse : %f Good_student: %f'  %
+                'iteration：%d v_supervised_loss: %f v_loss_seg: %f v_loss_seg_dice: %f v_mse: %f '
+                'r_supervised_loss: %f r_loss_seg: %f r_loss_seg_dice: %f r_mse: %f '
+                'v_perturb_loss: %f r_perturb_loss: %f perturb_weight: %f Good_student: %d' %
                 (iter_num,
                  v_supervised_loss.item(), v_loss_seg.item(), v_loss_seg_dice.item(), v_mse.item(),
-                 r_supervised_loss.item(), r_loss_seg.item(), r_loss_seg_dice.item(), r_mse.item(),Good_student))
+                 r_supervised_loss.item(), r_loss_seg.item(), r_loss_seg_dice.item(), r_mse.item(),
+                 v_perturb_consistency_loss.item(), r_perturb_consistency_loss.item(), 
+                 perturb_consistency_weight, Good_student))
 
             ## change lr
             if iter_num % 2500 == 0 and iter_num!= 0:
