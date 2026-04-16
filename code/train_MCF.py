@@ -17,6 +17,7 @@ from torch.utils.data import DataLoader
 from networks.vnet import VNet
 from networks.ResNet34 import Resnet34
 from utils import ramps, losses
+from utils.losses import normalize_losses, compute_asd_from_output
 from dataloaders.la_heart import LAHeart, RandomCrop, ToTensor, TwoStreamBatchSampler
 
 parser = argparse.ArgumentParser()
@@ -34,6 +35,8 @@ parser.add_argument('--ema_decay', type=float,  default=0.999, help='ema_decay')
 parser.add_argument('--consistency_type', type=str,  default="mse", help='consistency_type')
 parser.add_argument('--consistency', type=float,  default=0.1, help='consistency')
 parser.add_argument('--consistency_rampup', type=float,  default=40.0, help='consistency_rampup')
+parser.add_argument('--dice_weight', type=float,  default=0.6, help='weight for dice loss in model selection')
+parser.add_argument('--asd_weight', type=float,  default=0.4, help='weight for asd in model selection')
 
 args = parser.parse_args()
 
@@ -195,7 +198,27 @@ if __name__ == "__main__":
             r_outputs_soft = F.softmax(r_outputs, dim=1)
             r_loss_seg_dice = losses.dice_loss(r_outputs_soft[:labeled_bs, 1, :, :, :], r_label[:labeled_bs] == 1)
 
-            if v_loss_seg_dice < r_loss_seg_dice:
+            with torch.no_grad():
+                r_outputs_on_v_input = model_resnet(v_input)
+                r_outputs_on_v_input_soft = F.softmax(r_outputs_on_v_input, dim=1)
+                r_loss_seg_dice_on_v = losses.dice_loss(
+                    r_outputs_on_v_input_soft[:labeled_bs, 1, :, :, :], 
+                    v_label[:labeled_bs] == 1
+                )
+
+            v_asd = compute_asd_from_output(v_outputs_soft[:labeled_bs], v_label[:labeled_bs])
+            r_asd = compute_asd_from_output(r_outputs_on_v_input_soft[:labeled_bs], v_label[:labeled_bs])
+
+            dice_weight = args.dice_weight
+            asd_weight = args.asd_weight
+
+            v_dice_norm, r_dice_norm = normalize_losses(v_loss_seg_dice.item(), r_loss_seg_dice_on_v.item())
+            v_asd_norm, r_asd_norm = normalize_losses(v_asd.item(), r_asd.item())
+
+            v_composite_score = dice_weight * v_dice_norm + asd_weight * v_asd_norm
+            r_composite_score = dice_weight * r_dice_norm + asd_weight * r_asd_norm
+
+            if v_composite_score < r_composite_score:
                 Good_student = 0
             else:
                 Good_student = 1
@@ -273,12 +296,26 @@ if __name__ == "__main__":
             writer.add_scalar('loss/r_supervised_loss', r_supervised_loss, iter_num)
             writer.add_scalar('loss/r_mse', r_mse, iter_num)
             writer.add_scalar('train/Good_student', Good_student, iter_num)
+            
+            writer.add_scalar('asd/v_asd', v_asd, iter_num)
+            writer.add_scalar('asd/r_asd', r_asd, iter_num)
+            writer.add_scalar('asd/v_dice_norm', v_dice_norm, iter_num)
+            writer.add_scalar('asd/r_dice_norm', r_dice_norm, iter_num)
+            writer.add_scalar('asd/v_asd_norm', v_asd_norm, iter_num)
+            writer.add_scalar('asd/r_asd_norm', r_asd_norm, iter_num)
+            writer.add_scalar('asd/v_composite_score', v_composite_score, iter_num)
+            writer.add_scalar('asd/r_composite_score', r_composite_score, iter_num)
+            writer.add_scalar('asd/dice_weight', dice_weight, iter_num)
+            writer.add_scalar('asd/asd_weight', asd_weight, iter_num)
 
             logging.info(
-                'iteration ： %d v_supervised_loss : %f v_loss_seg : %f v_loss_seg_dice : %f v_loss_mse : %f r_supervised_loss : %f r_loss_seg : %f r_loss_seg_dice : %f r_loss_mse : %f Good_student: %f'  %
+                'iteration：%d v_supervised_loss: %f v_loss_seg: %f v_loss_seg_dice: %f v_mse: %f '
+                'r_supervised_loss: %f r_loss_seg: %f r_loss_seg_dice: %f r_mse: %f '
+                'v_asd: %f r_asd: %f v_composite: %f r_composite: %f Good_student: %d' %
                 (iter_num,
                  v_supervised_loss.item(), v_loss_seg.item(), v_loss_seg_dice.item(), v_mse.item(),
-                 r_supervised_loss.item(), r_loss_seg.item(), r_loss_seg_dice.item(), r_mse.item(),Good_student))
+                 r_supervised_loss.item(), r_loss_seg.item(), r_loss_seg_dice.item(), r_mse.item(),
+                 v_asd.item(), r_asd.item(), v_composite_score, r_composite_score, Good_student))
 
             ## change lr
             if iter_num % 2500 == 0 and iter_num!= 0:
