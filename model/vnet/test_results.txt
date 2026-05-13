@@ -1,0 +1,30 @@
+Experiment: vnet
+Iterations: 1000
+Use DMEL: False
+
+Average Dice: 0.8718
+Average Jaccard: 0.7745
+Average HD95: 8.9559
+Average ASD: 3.3207
+
+Per-case results:
+mri_norm2.h5: Dice=0.8406, Jaccard=0.7250, HD95=6.6332, ASD=2.8531
+mri_norm2.h5: Dice=0.9176, Jaccard=0.8477, HD95=4.4721, ASD=1.5963
+mri_norm2.h5: Dice=0.9173, Jaccard=0.8472, HD95=4.2426, ASD=1.3075
+mri_norm2.h5: Dice=0.8729, Jaccard=0.7745, HD95=8.3844, ASD=2.7416
+mri_norm2.h5: Dice=0.8791, Jaccard=0.7843, HD95=7.6811, ASD=3.5215
+mri_norm2.h5: Dice=0.8062, Jaccard=0.6753, HD95=28.0000, ASD=7.5979
+mri_norm2.h5: Dice=0.8914, Jaccard=0.8040, HD95=7.0711, ASD=2.4227
+mri_norm2.h5: Dice=0.8438, Jaccard=0.7298, HD95=7.2111, ASD=3.3864
+mri_norm2.h5: Dice=0.8863, Jaccard=0.7958, HD95=10.0000, ASD=3.6510
+mri_norm2.h5: Dice=0.8844, Jaccard=0.7928, HD95=11.1803, ASD=4.5038
+mri_norm2.h5: Dice=0.7855, Jaccard=0.6467, HD95=10.8167, ASD=4.3201
+mri_norm2.h5: Dice=0.8348, Jaccard=0.7165, HD95=12.7279, ASD=4.6200
+mri_norm2.h5: Dice=0.9042, Jaccard=0.8252, HD95=3.6056, ASD=1.6269
+mri_norm2.h5: Dice=0.8603, Jaccard=0.7549, HD95=9.4340, ASD=4.1185
+mri_norm2.h5: Dice=0.9052, Jaccard=0.8269, HD95=6.4031, ASD=2.2588
+mri_norm2.h5: Dice=0.8804, Jaccard=0.7864, HD95=8.0623, ASD=3.3176
+mri_norm2.h5: Dice=0.8615, Jaccard=0.7567, HD95=12.0000, ASD=4.1604
+mri_norm2.h5: Dice=0.8545, Jaccard=0.7459, HD95=7.1414, ASD=2.7403
+mri_norm2.h5: Dice=0.9223, Jaccard=0.8558, HD95=5.7446, ASD=2.6016
+mri_norm2.h5: Dice=0.8880, Jaccard=0.7985, HD95=8.3066, ASD=3.0676

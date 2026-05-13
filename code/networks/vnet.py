@@ -2,6 +2,59 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
+
+class DMEL(nn.Module):
+    def __init__(self, input_dims, output_dims):
+        """
+        可微分多线性嵌入层 (Differentiable Multilinear Embedding Layer)
+        :param input_dims: 输入张量各维度 [C, D, H, W] (适配VNet输出格式)
+        :param output_dims: 输出低维张量各维度 [c, d, h, w]
+        """
+        super().__init__()
+        self.input_dims = input_dims
+        self.output_dims = output_dims
+        self.n_modes = len(input_dims)
+        
+        self.projections = nn.ParameterList()
+        for i in range(self.n_modes):
+            I_n = input_dims[i]
+            R_n = output_dims[i]
+            U = nn.Parameter(torch.empty(I_n, R_n))
+            nn.init.orthogonal_(U)
+            self.projections.append(U)
+
+    def n_mode_prod(self, X, U, mode):
+        """
+        n-模乘积: X ×_{mode+1} U
+        X: (B, I1, I2, ..., In)
+        U: (I_n, R_n)
+        return: (B, ..., R_n, ...)
+        """
+        order = list(range(X.dim()))
+        order.pop(mode + 1)
+        order.append(mode + 1)
+        X = X.permute(*order)
+        
+        X_shape = X.shape
+        X = X.reshape(-1, X_shape[-1]) @ U
+        X = X.view(*X_shape[:-1], -1)
+        
+        inv_order = [0] * len(order)
+        for i, o in enumerate(order):
+            inv_order[o] = i
+        X = X.permute(*inv_order)
+        return X
+
+    def forward(self, X):
+        mean_dims = tuple(range(1, X.dim()))
+        X_cent = X - X.mean(dim=mean_dims, keepdim=True)
+        
+        Y = X_cent
+        for n in range(self.n_modes):
+            Y = self.n_mode_prod(Y, self.projections[n], n)
+        return Y
+
+
 class ConvBlock(nn.Module):
     def __init__(self, n_stages, n_filters_in, n_filters_out, normalization='none'):
         super(ConvBlock, self).__init__()
@@ -142,9 +195,16 @@ class Upsampling(nn.Module):
         return x
 
 class VNet(nn.Module):
-    def __init__(self, n_channels=3, n_classes=2, n_filters=16, normalization='none', has_dropout=False):
+    def __init__(self, n_channels=3, n_classes=2, n_filters=16, normalization='none', has_dropout=False,
+                 use_dmel=False, dmel_input_dims=None, dmel_output_dims=None):
+        """
+        :param use_dmel: 是否使用 DMEL 多线性嵌入层
+        :param dmel_input_dims: DMEL 输入维度 [C, D, H, W] (适配VNet输出格式)
+        :param dmel_output_dims: DMEL 输出低维维度 [c, d, h, w]
+        """
         super(VNet, self).__init__()
         self.has_dropout = has_dropout
+        self.use_dmel = use_dmel
 
         self.block_one = ConvBlock(1, n_channels, n_filters, normalization=normalization)
         self.block_one_dw = DownsamplingConvBlock(n_filters, 2 * n_filters, normalization=normalization)
@@ -159,6 +219,12 @@ class VNet(nn.Module):
         self.block_four_dw = DownsamplingConvBlock(n_filters * 8, n_filters * 16, normalization=normalization)
 
         self.block_five = ConvBlock(3, n_filters * 16, n_filters * 16, normalization=normalization)
+        
+        if self.use_dmel:
+            assert dmel_input_dims is not None and dmel_output_dims is not None, "DMEL 维度参数必须提供"
+            self.dmel = DMEL(dmel_input_dims, dmel_output_dims)
+            self.dmel_conv = nn.Conv3d(dmel_output_dims[0], n_filters * 16, kernel_size=3, padding=1)
+        
         self.block_five_up = UpsamplingDeconvBlock(n_filters * 16, n_filters * 8, normalization=normalization)
 
         self.block_six = ConvBlock(3, n_filters * 8, n_filters * 8, normalization=normalization)
@@ -199,12 +265,16 @@ class VNet(nn.Module):
 
         return res
 
-    def decoder(self, features):
+    def decoder(self, features, low_dim_feature=None):
         x1 = features[0]
         x2 = features[1]
         x3 = features[2]
         x4 = features[3]
         x5 = features[4]
+
+        if low_dim_feature is not None:
+            low_dim_conv = self.dmel_conv(low_dim_feature)
+            x5 = F.interpolate(low_dim_conv, size=x5.shape[2:], mode='trilinear', align_corners=False)
 
         x5_up = self.block_five_up(x5)
         x5_up = x5_up + x4
@@ -226,16 +296,26 @@ class VNet(nn.Module):
         out = self.out_conv(x9)
         return out
 
-
     def forward(self, input, turnoff_drop=False):
         if turnoff_drop:
             has_dropout = self.has_dropout
             self.has_dropout = False
         features = self.encoder(input)
-        out = self.decoder(features)
+        
+        low_dim_feature = None
+        if self.use_dmel:
+            x5 = features[4]
+            low_dim_feature = self.dmel(x5)
+        
+        out = self.decoder(features, low_dim_feature)
+        
         if turnoff_drop:
             self.has_dropout = has_dropout
-        return out
+        
+        if self.use_dmel:
+            return out, low_dim_feature
+        else:
+            return out
 
     def __init_weight(self):
         for m in self.modules():

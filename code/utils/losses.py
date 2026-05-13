@@ -95,3 +95,32 @@ def symmetric_mse_loss(input1, input2):
     """
     assert input1.size() == input2.size()
     return torch.mean((input1 - input2)**2)
+
+
+def orthogonality_loss(projections):
+    """
+    正交约束损失：确保投影矩阵保持正交性 U^T U = I
+    仅对 DMEL 层的 projections 参数进行更新
+    
+    :param projections: 投影矩阵列表 [U1, U2, ..., Un]
+    :return: 正交约束损失
+    """
+    loss = 0.0
+    for U in projections:
+        I = torch.eye(U.size(1), device=U.device)
+        loss += torch.norm(U.T @ U - I, p='fro') ** 2
+    return loss
+
+
+def low_rank_loss(projections):
+    """
+    低秩约束损失：对投影矩阵施加 L1 正则
+    仅对 DMEL 层的 projections 参数进行更新
+    
+    :param projections: 投影矩阵列表 [U1, U2, ..., Un]
+    :return: 低秩约束损失
+    """
+    loss = 0.0
+    for U in projections:
+        loss += torch.norm(U, p=1)
+    return loss
